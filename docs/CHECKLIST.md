@@ -41,7 +41,8 @@ Legend: **[MVP]** required for the first private deployment · **[ADV]** advance
 - [x] Register (dev only), login, refresh rotation with reuse detection, logout; Argon2id — reuse revokes the whole session family and kills its access tokens; failures look identical for unknown email and wrong password
 - [x] Cookie-based JWT, CSRF protection, strict CORS, security headers (CSP, HSTS) — HttpOnly access/refresh cookies, double-submit CSRF on every state-changing API call, JSON-only session-start endpoints; *web app CSP comes with the frontend slice*
 - [ ] `require_permission()` dependency + role→permission map
-- [ ] Invitations: admin invites user → accept-invitation sets password; public sign-up disabled outside local
+- [x] Account creation while sign-up is closed: `create_user` script creates the organisation, user and membership, or resets a password (revokes all sessions); audited — *replaces invitations for now, since only we use the app; public sign-up was already disabled outside local*
+- [ ] Invitations: admin invites user → accept-invitation sets password — *deferred to Phase 8 (use `create_user` until then)*
 - [ ] Login rate limiting (Redis) + lockout
 - [ ] Audit events for auth actions — *register, login, logout and refresh-token reuse are audited; failed logins are only logged (no tenant to file them under — security_events in Phase 8); invitation/role events come with slice 3*
 - [ ] Frontend: login, accept-invitation, session handling, role-aware nav, member/invite admin page
