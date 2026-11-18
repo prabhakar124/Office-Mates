@@ -33,6 +33,7 @@ from officemates.db.tenancy import (
     TenantScopedMixin,
     UnscopedTableAccessError,
 )
+from officemates.documents.models import Document, DocumentVersion
 from officemates.identity.models import Membership, Role, Tenant, User
 from tests.integration.conftest import DbUrls
 from tests.test_tenancy_unit import tenant_scoped_tables
@@ -63,9 +64,32 @@ ROW_FACTORIES: dict[type[TenantScopedMixin], RowFactory] = {
         actor_user_id=w.user_a if t == w.tenant_a else w.user_b,
         action="test.event",
     ),
+    Document: lambda w, t: _new_document(t),
+    DocumentVersion: lambda w, t: DocumentVersion(
+        tenant_id=t,
+        document_id=_parent_document_id(t),
+        version_no=1,
+        original_filename="policy.pdf",
+        storage_key=f"tenant/{t}/{uuid.uuid4()}",
+        mime_type="application/pdf",
+        size_bytes=1024,
+        sha256="0" * 64,
+    ),
 }
 
 _extra_users: dict[uuid.UUID, list[User]] = {}
+# Rows a factory's row depends on (e.g. a version's document); inserted first.
+_parents: list[TenantScopedMixin] = []
+
+
+def _new_document(tenant: uuid.UUID) -> Document:
+    return Document(id=uuid.uuid4(), tenant_id=tenant, title="Travel policy")
+
+
+def _parent_document_id(tenant: uuid.UUID) -> uuid.UUID:
+    document = _new_document(tenant)
+    _parents.append(document)
+    return document.id
 
 
 def _new_user_id(world: World, tenant: uuid.UUID) -> uuid.UUID:
@@ -128,6 +152,9 @@ def _create_rows(urls: DbUrls, world: World, model: type[TenantScopedMixin]) -> 
         for users in _extra_users.values():
             session.add_all(users)
         _extra_users.clear()
+        await session.flush()
+        session.add_all(_parents)
+        _parents.clear()
         await session.flush()
         session.add_all(rows.values())
         await session.flush()

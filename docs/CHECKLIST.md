@@ -51,7 +51,8 @@ Legend: **[MVP]** required for the first private deployment · **[ADV]** advance
 - **Exit:** two tenants cannot read, update or delete each other's rows through any repository/ORM path; un-scoped queries fail closed.
 
 ## Phase 2 — Knowledge Hub & ingestion [MVP]
-- [ ] Models: documents, document_versions, chunks, ingestion_jobs
+- [x] Models: documents, document_versions — migration 0004; tenant-scoped, version→document is a composite `(tenant_id, document_id)` FK; unique version_no per document and unique storage_key; generated cross-tenant tests cover both — *no `current_version_id` (current = highest version_no); department/visibility wait for ACLs in Phase 8*
+- [ ] Models: chunks, ingestion_jobs — *with the ingestion step*
 - [ ] Upload endpoint: allowlist + magic bytes + size/page limits 🔒, S3/SeaweedFS storage, sha256 dedupe
 - [ ] Celery app, `ingest` queue, retries/backoff, idempotency, job status
 - [ ] Parsers: PDF, DOCX, MD, TXT → normalised blocks; invisible-text stripping 🔒
