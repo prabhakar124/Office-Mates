@@ -103,7 +103,7 @@ export function AppSidebar() {
 
       <SidebarFooter>
         <p className="text-muted-foreground px-2 text-xs group-data-[collapsible=icon]:hidden">
-          Phase 0 · foundations
+          Phase 1 · sign-in
         </p>
       </SidebarFooter>
       <SidebarRail />

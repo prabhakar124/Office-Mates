@@ -45,7 +45,8 @@ Legend: **[MVP]** required for the first private deployment · **[ADV]** advance
 - [ ] Invitations: admin invites user → accept-invitation sets password — *deferred to Phase 8 (use `create_user` until then)*
 - [ ] Login rate limiting (Redis) + lockout
 - [ ] Audit events for auth actions — *register, login, logout and refresh-token reuse are audited; failed logins are only logged (no tenant to file them under — security_events in Phase 8); invitation/role events come with slice 3*
-- [ ] Frontend: login, accept-invitation, session handling, role-aware nav, member/invite admin page
+- [x] Frontend: login page, session handling (shell loads `/me`, one shared silent refresh on 401, sign-out), optimistic `proxy.ts` redirect to `/login?next=…` — *verified in the browser: wrong password, sign-in, redirect back, sign-out*
+- [ ] Frontend: accept-invitation, role-aware nav, member/invite admin page — *deferred to Phase 8 with invitations*
 - [ ] Tests: authz matrix, generated per-model cross-tenant tests, "every `tenant_id` table has the mixin" test, token rotation/reuse tests
 - **Exit:** two tenants cannot read, update or delete each other's rows through any repository/ORM path; un-scoped queries fail closed.
 

@@ -50,7 +50,8 @@ def _parser() -> argparse.ArgumentParser:
 
 def _read_password(from_stdin: bool) -> str:
     if from_stdin:
-        return sys.stdin.readline().rstrip("\r\n")
+        # Windows PowerShell 5.1 prefixes piped text with a byte-order mark; drop it.
+        return sys.stdin.readline().removeprefix("﻿").rstrip("\r\n")
     first = getpass.getpass("Password: ")
     check_password(first)
     if getpass.getpass("Repeat password: ") != first:

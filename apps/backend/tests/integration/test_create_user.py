@@ -149,6 +149,20 @@ def test_cli_end_to_end(
     assert login(client, email, PASSWORD) == 200
 
 
+def test_cli_ignores_powershell_byte_order_mark(
+    migrated_db: DbUrls,
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Windows PowerShell 5.1 starts piped text with a BOM; it must not become part of it.
+    monkeypatch.setenv("OM_DATABASE_URL", migrated_db.app)
+    monkeypatch.setattr("sys.stdin", io.StringIO("﻿" + PASSWORD + "\r\n"))
+    email = _email()
+
+    assert create_user.main(["--email", email, "--org", _org(), "--password-stdin"]) == 0
+    assert login(client, email, PASSWORD) == 200
+
+
 def test_cli_rejects_bad_email(capsys: pytest.CaptureFixture[str]) -> None:
     assert create_user.main(["--email", "not-an-email", "--org", "X"]) == 2
     assert "not a valid email" in capsys.readouterr().err
