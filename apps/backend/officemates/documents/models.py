@@ -8,17 +8,28 @@ Both tables are tenant-scoped, and a version references its document with a comp
 ``(tenant_id, document_id)`` foreign key, so it can never point at another tenant's
 document, even through raw SQL.
 
+A ``Chunk`` is one searchable passage of a version. MySQL is the source of truth for chunk
+text; Pinecone holds only the vector and small filter metadata (ADR 003), so any index can
+be rebuilt from this table. An ``IngestionJob`` records one run of the worker over a
+version: its status, attempts and a short, safe failure reason for the UI.
+
+All four tables are tenant-scoped and reference their parent with a composite
+``(tenant_id, ...)`` foreign key, so a row can never point at another tenant's row, even
+through raw SQL.
+
 Not here yet (added when the feature that needs them is built): tags, department and
-visibility/ACLs (Phase 8), chunks and ingestion jobs (next Phase 2 steps).
+visibility/ACLs (Phase 8), and the injection-scan risk flag on chunks.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import (
+    JSON,
     BigInteger,
     CheckConstraint,
     Date,
@@ -28,11 +39,12 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import Mapped, mapped_column
 
 from officemates.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 from officemates.db.tenancy import TenantScopedMixin, tenant_foreign_key
-from officemates.db.types import UUIDBinary
+from officemates.db.types import UTCDateTime, UUIDBinary
 
 
 def _in(column: str, values: type[StrEnum]) -> str:
@@ -53,6 +65,18 @@ class DocumentType(StrEnum):
     SOP = "sop"
     REPORT = "report"
     OTHER = "other"
+
+
+class IngestionStatus(StrEnum):
+    QUEUED = "queued"  # waiting for a worker
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
+def vector_id(document_version_id: uuid.UUID, chunk_index: int) -> str:
+    """Pinecone record id of a chunk. The prefix lists/deletes a whole version (ADR 003)."""
+    return f"{document_version_id}#{chunk_index}"
 
 
 class Document(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin, Base):
@@ -98,3 +122,56 @@ class DocumentVersion(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin, Ba
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUIDBinary, ForeignKey("users.id", ondelete="SET NULL")
     )
+
+
+class Chunk(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin, Base):
+    __tablename__ = "chunks"
+    __tenant_table_args__ = (
+        # Chunks go with their version; re-ingesting replaces them rather than adding.
+        tenant_foreign_key("document_version_id", "document_versions", ondelete="CASCADE"),
+        # Makes ingestion idempotent: re-running a job cannot create a second chunk 0.
+        UniqueConstraint("tenant_id", "document_version_id", "chunk_index"),
+        CheckConstraint("`chunk_index` >= 0", name="chunk_index"),
+        CheckConstraint("`token_count` >= 0", name="token_count"),
+        CheckConstraint(
+            "`page_start` IS NULL OR `page_start` >= 1",
+            name="page_start",
+        ),
+        CheckConstraint(
+            "`page_end` IS NULL OR (`page_start` IS NOT NULL AND `page_end` >= `page_start`)",
+            name="page_end",
+        ),
+    )
+
+    document_version_id: Mapped[uuid.UUID] = mapped_column(UUIDBinary, nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(MEDIUMTEXT, nullable=False)  # up to 16 MB
+    token_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    page_start: Mapped[int | None] = mapped_column(Integer)  # 1-based; None for TXT/MD
+    page_end: Mapped[int | None] = mapped_column(Integer)
+    # Heading path for citations, e.g. ["Travel", "Flights"]; [] when there is no heading.
+    section_path: Mapped[list[Any]] = mapped_column(JSON, nullable=False, default=list)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)  # sha256 of text
+    vector_id: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    embedding_model: Mapped[str | None] = mapped_column(String(100))  # set once embedded
+
+
+class IngestionJob(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin, Base):
+    __tablename__ = "ingestion_jobs"
+    __tenant_table_args__ = (
+        tenant_foreign_key("document_version_id", "document_versions", ondelete="CASCADE"),
+        Index(None, "tenant_id", "document_version_id"),  # latest job for a version
+        Index(None, "tenant_id", "status"),  # failed / stuck jobs
+        CheckConstraint(_in("status", IngestionStatus), name="status"),
+        CheckConstraint("`attempts` >= 0", name="attempts"),
+    )
+
+    document_version_id: Mapped[uuid.UUID] = mapped_column(UUIDBinary, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default=IngestionStatus.QUEUED)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Short and safe to show in the UI; stack traces go to the logs, never here.
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    error_detail: Mapped[str | None] = mapped_column(String(500))
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    celery_task_id: Mapped[str | None] = mapped_column(String(64))

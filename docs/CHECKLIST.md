@@ -52,7 +52,7 @@ Legend: **[MVP]** required for the first private deployment · **[ADV]** advance
 
 ## Phase 2 — Knowledge Hub & ingestion [MVP]
 - [x] Models: documents, document_versions — migration 0004; tenant-scoped, version→document is a composite `(tenant_id, document_id)` FK; unique version_no per document and unique storage_key; generated cross-tenant tests cover both — *no `current_version_id` (current = highest version_no); department/visibility wait for ACLs in Phase 8*
-- [ ] Models: chunks, ingestion_jobs — *with the ingestion step*
+- [x] Models: chunks, ingestion_jobs — migration 0005; both tenant-scoped with composite `(tenant_id, document_version_id)` FKs; chunk text in `MEDIUMTEXT`, unique `(version, chunk_index)` and `vector_id`; job `attempts` counter (a manual retry will add a new job row) — *no risk flag on chunks yet (injection scan step)*
 - [ ] Upload endpoint: allowlist + magic bytes + size/page limits 🔒, S3/SeaweedFS storage, sha256 dedupe
 - [ ] Celery app, `ingest` queue, retries/backoff, idempotency, job status
 - [ ] Parsers: PDF, DOCX, MD, TXT → normalised blocks; invisible-text stripping 🔒

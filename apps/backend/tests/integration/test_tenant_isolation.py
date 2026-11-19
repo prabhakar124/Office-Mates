@@ -33,7 +33,13 @@ from officemates.db.tenancy import (
     TenantScopedMixin,
     UnscopedTableAccessError,
 )
-from officemates.documents.models import Document, DocumentVersion
+from officemates.documents.models import (
+    Chunk,
+    Document,
+    DocumentVersion,
+    IngestionJob,
+    vector_id,
+)
 from officemates.identity.models import Membership, Role, Tenant, User
 from tests.integration.conftest import DbUrls
 from tests.test_tenancy_unit import tenant_scoped_tables
@@ -75,6 +81,8 @@ ROW_FACTORIES: dict[type[TenantScopedMixin], RowFactory] = {
         size_bytes=1024,
         sha256="0" * 64,
     ),
+    Chunk: lambda w, t: _new_chunk(t),
+    IngestionJob: lambda w, t: IngestionJob(tenant_id=t, document_version_id=_parent_version_id(t)),
 }
 
 _extra_users: dict[uuid.UUID, list[User]] = {}
@@ -90,6 +98,35 @@ def _parent_document_id(tenant: uuid.UUID) -> uuid.UUID:
     document = _new_document(tenant)
     _parents.append(document)
     return document.id
+
+
+def _parent_version_id(tenant: uuid.UUID) -> uuid.UUID:
+    version = DocumentVersion(
+        id=uuid.uuid4(),
+        tenant_id=tenant,
+        document_id=_parent_document_id(tenant),
+        version_no=1,
+        original_filename="policy.pdf",
+        storage_key=f"tenant/{tenant}/{uuid.uuid4()}",
+        mime_type="application/pdf",
+        size_bytes=1024,
+        sha256="0" * 64,
+    )
+    _parents.append(version)
+    return version.id
+
+
+def _new_chunk(tenant: uuid.UUID) -> Chunk:
+    version_id = _parent_version_id(tenant)
+    return Chunk(
+        tenant_id=tenant,
+        document_version_id=version_id,
+        chunk_index=0,
+        text="Employees may book economy flights.",
+        token_count=6,
+        content_hash="1" * 64,
+        vector_id=vector_id(version_id, 0),
+    )
 
 
 def _new_user_id(world: World, tenant: uuid.UUID) -> uuid.UUID:
