@@ -18,6 +18,10 @@ dependencies = [
     "argon2-cffi>=23.1",
     "pyjwt>=2.10",
     "email-validator>=2.2",
+    "pdfplumber>=0.11",
+    "python-docx>=1.1",
+    "markdown-it-py>=3.0",
+    "pypdfium2>=4.30",
 ]
 
 [dependency-groups]
@@ -28,6 +32,7 @@ dev = [
     "mypy>=1.13",
     "pre-commit>=4",
     "pinecone>=7",
+    "reportlab>=4.2",
 ]
 
 [build-system]
@@ -68,6 +73,12 @@ packages = ["officemates", "tests"]
 # its decorators, so the rest of the codebase stays fully strict.
 [[tool.mypy.overrides]]
 module = ["celery", "celery.*"]
+ignore_missing_imports = true
+
+# pypdfium2 (PDF render modes), lxml (under python-docx) and reportlab (test fixtures
+# only) ship no type hints either.
+[[tool.mypy.overrides]]
+module = ["pypdfium2", "pypdfium2.*", "lxml", "lxml.*", "reportlab", "reportlab.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
