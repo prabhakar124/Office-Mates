@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from officemates import __version__
-from officemates.api import auth, health
+from officemates.api import auth, health, ingestion
 from officemates.auth.dependencies import csrf_protect
 from officemates.core.config import Settings, get_settings
 from officemates.core.errors import register_error_handlers
@@ -27,6 +27,7 @@ from officemates.db.session import (
     create_session_factory,
     database_readiness_check,
 )
+from officemates.workers.ingest import dispatch_ingestion
 
 API_PREFIX = "/api/v1"
 
@@ -65,6 +66,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         structlog.get_logger(__name__).warning(
             "auth.ephemeral_signing_key", hint="set OM_JWT_SECRET to keep sessions across restarts"
         )
+    # Sends a committed ingestion job to the worker; tests swap in a recorder.
+    app.state.dispatch_ingestion = dispatch_ingestion
     app.state.readiness = ReadinessRegistry()
     if engine is not None:
         app.state.readiness.register("mysql", database_readiness_check(engine))
@@ -96,6 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api = [Depends(csrf_protect)]
     app.include_router(auth.router, prefix=API_PREFIX, dependencies=api)
     app.include_router(auth.me_router, prefix=API_PREFIX, dependencies=api)
+    app.include_router(ingestion.router, prefix=API_PREFIX, dependencies=api)
 
     return app
 

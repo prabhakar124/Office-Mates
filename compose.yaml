@@ -111,7 +111,7 @@ services:
 
   worker:
     image: officemates-backend:local # same image as the API, built once
-    command: ["celery", "-A", "officemates.workers.celery_app", "worker", "--loglevel=INFO", "--concurrency=2"]
+    command: ["celery", "-A", "officemates.workers.celery_app", "worker", "-Q", "default,ingest", "--loglevel=INFO", "--concurrency=2"]
     environment: *backend-env
     depends_on:
       api: # ensures the shared image is built before the worker starts

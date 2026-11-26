@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from officemates.auth.service import ClientInfo, membership_in, session_is_active
 from officemates.auth.tokens import InvalidTokenError, decode_access_token, hash_ip
 from officemates.core.config import Settings
-from officemates.core.errors import AppError
+from officemates.core.errors import AppError, PermissionDeniedError
 from officemates.core.tenancy import bind_request_tenant
 from officemates.db.session import get_session
 from officemates.identity.models import Role, Tenant, User, UserStatus
@@ -130,3 +131,22 @@ async def current_principal(
 
 
 CurrentPrincipal = Annotated[Principal, Depends(current_principal)]
+
+
+# Most to least privileged; a role may do whatever the roles after it may.
+ROLE_ORDER = (Role.OWNER, Role.ADMIN, Role.EDITOR, Role.MEMBER, Role.VIEWER)
+
+
+def has_role(role: Role, minimum: Role) -> bool:
+    return ROLE_ORDER.index(role) <= ROLE_ORDER.index(minimum)
+
+
+def require_role(minimum: Role) -> Callable[[Principal], Awaitable[Principal]]:
+    """Dependency: the signed-in principal, if their role is ``minimum`` or higher."""
+
+    async def dependency(principal: CurrentPrincipal) -> Principal:
+        if not has_role(principal.role, minimum):
+            raise PermissionDeniedError(detail=f"requires the {minimum.value} role or higher")
+        return principal
+
+    return dependency

@@ -1,8 +1,11 @@
 """Celery application for background jobs.
 
 Run a worker with:  celery -A officemates.workers.celery_app worker --loglevel=INFO
-Real tasks (ingestion, reports, evals) arrive from Phase 2; for now there is one
-``system.ping`` task that proves the broker and worker are wired together.
+Queues (BLUEPRINT §4.3): ``default`` (``system.ping``) and ``ingest`` (document
+ingestion, ``officemates.workers.ingest``). ``reports``, ``evals`` and ``maintenance``
+arrive with the features that need them. A worker serves the queues given with ``-Q``:
+
+    celery -A officemates.workers.celery_app worker -Q default,ingest
 """
 
 from celery import Celery
@@ -23,7 +26,7 @@ def create_celery(settings: Settings | None = None) -> Celery:
         "officemates",
         broker=with_db(redis_url, 0),
         backend=with_db(redis_url, 1),
-        include=["officemates.workers.tasks"],
+        include=["officemates.workers.tasks", "officemates.workers.ingest"],
     )
     app.conf.update(
         task_serializer="json",
@@ -39,6 +42,11 @@ def create_celery(settings: Settings | None = None) -> Celery:
         result_expires=3600,
         broker_connection_retry_on_startup=True,
         task_default_queue="default",
+        task_routes={"ingest.*": {"queue": "ingest"}},
+        # Redis re-delivers an unacknowledged task after this long. It must stay well above
+        # task_time_limit plus the longest retry countdown, or a slow-but-healthy task
+        # would be handed to a second worker while the first is still running it.
+        broker_transport_options={"visibility_timeout": 3600},
     )
     return app
 
