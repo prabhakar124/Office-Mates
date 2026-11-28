@@ -42,6 +42,19 @@ class Settings(BaseSettings):
     database_migration_url: SecretStr | None = None
     database_pool_size: int = 5
 
+    # Object storage through the S3 API. Locally: SeaweedFS from Docker Compose, so set the
+    # endpoint and keys. On AWS: leave endpoint and keys unset and boto3 uses the server's
+    # IAM role, which is how credentials should reach a deployed app.
+    s3_bucket: str | None = None
+    s3_endpoint_url: str | None = None
+    s3_region: str = "us-east-1"
+    s3_access_key_id: SecretStr | None = None
+    s3_secret_access_key: SecretStr | None = None
+
+    # Upload limits (BLUEPRINT §6.1; per-tenant limits come later).
+    max_upload_bytes: int = Field(default=25 * 1024 * 1024, ge=1, le=100 * 1024 * 1024)
+    max_document_pages: int = Field(default=300, ge=1, le=5000)
+
     # OpenAPI docs UI is only exposed where we explicitly allow it (never in prod by default).
     docs_enabled: bool | None = None
 

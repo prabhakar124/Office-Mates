@@ -22,6 +22,8 @@ dependencies = [
     "python-docx>=1.1",
     "markdown-it-py>=3.0",
     "pypdfium2>=4.30",
+    "boto3>=1.35",
+    "python-multipart>=0.0.20",
 ]
 
 [dependency-groups]
@@ -75,10 +77,13 @@ packages = ["officemates", "tests"]
 module = ["celery", "celery.*"]
 ignore_missing_imports = true
 
-# pypdfium2 (PDF render modes), lxml (under python-docx) and reportlab (test fixtures
-# only) ship no type hints either.
+# pypdfium2 (PDF render modes), lxml (under python-docx), boto3/botocore (S3) and
+# reportlab (test fixtures only) ship no type hints either.
 [[tool.mypy.overrides]]
-module = ["pypdfium2", "pypdfium2.*", "lxml", "lxml.*", "reportlab", "reportlab.*"]
+module = [
+    "pypdfium2", "pypdfium2.*", "lxml", "lxml.*", "reportlab", "reportlab.*",
+    "boto3", "boto3.*", "botocore", "botocore.*",
+]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

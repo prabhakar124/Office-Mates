@@ -37,8 +37,17 @@ class PermanentIngestionError(IngestionError):
     transient = False
 
 
-class PipelineNotReadyError(PermanentIngestionError):
-    """The parse → chunk → embed → index steps are not built yet (Phase 2, in progress)."""
+class EmbeddingUnavailableError(PermanentIngestionError):
+    """Parsing and chunking worked, but embedding and indexing are not built yet.
 
-    code = "pipeline-unavailable"
-    detail = "Document processing is not available yet."
+    The job fails on purpose so the document is never shown as searchable before it is.
+    Its chunks are kept; retrying the job once indexing exists completes it.
+    """
+
+    code = "embedding-unavailable"
+    detail = "Text was extracted, but search indexing is not available yet."
+
+
+class StoredFileMissingError(PermanentIngestionError):
+    code = "file-missing"
+    detail = "The uploaded file is missing from storage. Upload it again."

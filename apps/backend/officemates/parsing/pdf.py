@@ -40,6 +40,7 @@ import pypdfium2.raw as pdfium_c
 import structlog
 from pdfminer.pdfdocument import PDFPasswordIncorrect
 from pdfplumber.page import Page
+from pdfplumber.pdf import PDF
 from pdfplumber.utils.exceptions import PdfminerException
 
 from officemates.ingestion.errors import IngestionError
@@ -196,10 +197,9 @@ class _Page:
 # ------------------------------------------------------------------ parsing ----
 
 
-def parse_pdf(data: bytes, *, max_pages: int, report: ParseReport) -> tuple[list[Block], int]:
-    """Blocks and page count. Raises a ``PermanentIngestionError`` for unusable files."""
+def _open(data: bytes) -> PDF:
     try:
-        pdf = pdfplumber.open(io.BytesIO(data))
+        return pdfplumber.open(io.BytesIO(data))
     except PdfminerException as exc:
         if isinstance(exc.__cause__, PDFPasswordIncorrect) or "password" in str(exc).lower():
             raise EncryptedFileError from exc
@@ -207,15 +207,36 @@ def parse_pdf(data: bytes, *, max_pages: int, report: ParseReport) -> tuple[list
     except PDFPasswordIncorrect as exc:
         raise EncryptedFileError from exc
 
+
+def _checked_page_count(pdf: PDF, max_pages: int) -> int:
+    if pdf.doc.encryption is not None:  # also when it opens without asking for a password
+        raise EncryptedFileError
+    page_count = len(pdf.pages)
+    if page_count > max_pages:
+        raise TooManyPagesError(f"The document has {page_count} pages; the limit is {max_pages}.")
+    return page_count
+
+
+def inspect_pdf(data: bytes, *, max_pages: int) -> int:
+    """Upload-time check, without reading any text: readable, not encrypted, within the
+    page limit. Returns the page count."""
+    pdf = _open(data)
     try:
         with pdf:
-            if pdf.doc.encryption is not None:
-                raise EncryptedFileError
-            page_count = len(pdf.pages)
-            if page_count > max_pages:
-                raise TooManyPagesError(
-                    f"The document has {page_count} pages; the limit is {max_pages}."
-                )
+            return _checked_page_count(pdf, max_pages)
+    except IngestionError:
+        raise
+    except Exception as exc:
+        log.warning("parse.pdf_inspect_failed", exc_info=True)
+        raise UnreadableFileError from exc
+
+
+def parse_pdf(data: bytes, *, max_pages: int, report: ParseReport) -> tuple[list[Block], int]:
+    """Blocks and page count. Raises a ``PermanentIngestionError`` for unusable files."""
+    pdf = _open(data)
+    try:
+        with pdf:
+            page_count = _checked_page_count(pdf, max_pages)
             invisible = _invisible_text_boxes(data, page_count)
             pages = [_read_page(page, invisible[i], report) for i, page in enumerate(pdf.pages)]
     except IngestionError:

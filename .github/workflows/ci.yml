@@ -96,7 +96,33 @@ jobs:
           MYSQL_ROOT_PASSWORD=ci-only-root-password MYSQL_HOST=127.0.0.1 MYSQL_PORT=3306 \
             sh infra/docker/mysql/10-users.sh
 
-      - name: Tests (unit + MySQL integration + Pinecone contract)
+      - name: Start SeaweedFS (S3 API for the storage and upload tests)
+        working-directory: .
+        run: |
+          # A service container cannot be given a command, and SeaweedFS needs `mini`.
+          # Same image as compose.yaml; random keys for every run, masked in the logs.
+          image="$(grep -m1 -o 'chrislusf/seaweedfs:[^" ]*' compose.yaml)"
+          key="$(openssl rand -hex 12)"
+          secret="$(openssl rand -hex 24)"
+          echo "::add-mask::$secret"
+          {
+            echo "OM_TEST_S3_ENDPOINT_URL=http://127.0.0.1:8333"
+            echo "OM_TEST_S3_BUCKET=officemates-test"
+            echo "OM_TEST_S3_ACCESS_KEY_ID=$key"
+            echo "OM_TEST_S3_SECRET_ACCESS_KEY=$secret"
+          } >> "$GITHUB_ENV"
+          docker run -d --name s3 -p 127.0.0.1:8333:8333 \
+            -e AWS_ACCESS_KEY_ID="$key" -e AWS_SECRET_ACCESS_KEY="$secret" \
+            -e S3_BUCKET=officemates-test \
+            "$image" mini -dir=/data -s3.port.iceberg=0 -s3.port.lance=0
+          for _ in $(seq 1 60); do
+            curl -s -o /dev/null http://127.0.0.1:8333 && exit 0
+            sleep 2
+          done
+          docker logs s3
+          exit 1
+
+      - name: Tests (unit + MySQL/S3 integration + Pinecone contract)
         env:
           PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
         run: |

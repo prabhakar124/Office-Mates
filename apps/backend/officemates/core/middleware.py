@@ -11,9 +11,14 @@ import uuid
 import structlog
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from officemates.core.errors import PROBLEM_JSON, internal_error_body
+from officemates.core.errors import (
+    PROBLEM_JSON,
+    PROBLEM_TYPE_BASE,
+    ProblemDetail,
+    internal_error_body,
+)
 from officemates.core.logging import get_logger
-from officemates.core.request_context import reset_request_id, set_request_id
+from officemates.core.request_context import get_request_id, reset_request_id, set_request_id
 
 REQUEST_ID_HEADER = "x-request-id"
 # Accept a caller-supplied id only if it is short and harmless (prevents log injection).
@@ -120,6 +125,82 @@ class SecurityHeadersMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_wrapper)
+
+
+class UploadSizeLimitMiddleware:
+    """Caps the request body of upload endpoints before anything parses it.
+
+    FastAPI parses a multipart body completely (spooling files to disk) before the
+    endpoint runs, so a size check in the endpoint alone would still accept a 10 GB
+    request onto the disk first. Here a too-large ``Content-Length`` is refused at once,
+    and a body without one (chunked) is counted as it arrives and refused when it passes
+    the limit. The body is buffered (at most ``max_bytes``) and replayed to the app.
+    """
+
+    def __init__(self, app: ASGIApp, *, max_bytes: int, paths: re.Pattern[str]) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+        self.paths = paths
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope.get("method") != "POST"
+            or not self.paths.fullmatch(str(scope.get("path", "")))
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        declared = _header(scope, "content-length")
+        if declared is not None and declared.isdigit() and int(declared) > self.max_bytes:
+            await self._too_large(scope, send)
+            return
+
+        messages: list[Message] = []
+        received = 0
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message["type"] != "http.request":
+                break  # the client went away; let the app see that
+            received += len(message.get("body", b""))
+            if received > self.max_bytes:
+                await self._too_large(scope, send)
+                return
+            if not message.get("more_body", False):
+                break
+
+        async def replay() -> Message:
+            return messages.pop(0) if messages else await receive()
+
+        await self.app(scope, replay, send)
+
+    async def _too_large(self, scope: Scope, send: Send) -> None:
+        limit_mb = self.max_bytes / (1024 * 1024)
+        body = (
+            ProblemDetail(
+                type=f"{PROBLEM_TYPE_BASE}file-too-large",
+                title="The file is too large",
+                status=413,
+                detail=f"The upload is larger than the {limit_mb:g} MB limit.",
+                instance=str(scope.get("path", "")),
+                request_id=get_request_id(),
+            )
+            .model_dump_json(exclude_none=True)
+            .encode()
+        )
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [
+                    (b"content-type", PROBLEM_JSON.encode()),
+                    (b"content-length", str(len(body)).encode()),
+                    (b"connection", b"close"),  # do not wait for the rest of the body
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
 
 
 def _header(scope: Scope, name: str) -> str | None:

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from officemates.core.tenancy import system_scope, tenant_scope
 from officemates.documents.models import (
+    Chunk,
     Document,
     DocumentStatus,
     DocumentVersion,
@@ -26,12 +27,18 @@ from officemates.ingestion import pipeline as pipeline_module
 from officemates.ingestion.errors import PermanentIngestionError, TransientIngestionError
 from officemates.ingestion.jobs import JobNotRetryableError, create_job, retry_job
 from officemates.main import create_app
+from officemates.storage import (
+    ObjectNotFoundError,
+    StorageNotConfiguredError,
+    StorageUnavailableError,
+)
 from officemates.workers import ingest
 from officemates.workers.runtime import WorkerRuntime, set_runtime
 from tests.integration.conftest import DbUrls
 from tests.integration.test_auth import API, _settings, csrf, register
 from tests.integration.test_tenant_isolation import World, run, with_session
 from tests.integration.test_tenant_isolation import world as world  # pytest fixture
+from tests.parsing.builders import PdfBuilder
 
 pytestmark = pytest.mark.integration
 
@@ -149,15 +156,99 @@ def test_success_marks_job_succeeded_and_document_ready(
     assert doc.status == DocumentStatus.READY
 
 
+class MemoryStore:
+    """Files by key; ``broken`` makes every read fail like unreachable storage."""
+
+    def __init__(self, files: dict[str, bytes] | None = None, *, broken: bool = False) -> None:
+        self.files = files or {}
+        self.broken = broken
+        self.reads = 0
+
+    async def get(self, key: str) -> bytes:
+        self.reads += 1
+        if self.broken:
+            raise StorageUnavailableError
+        if key not in self.files:
+            raise ObjectNotFoundError(key)
+        return self.files[key]
+
+
+def _storage_key(urls: DbUrls, ids: Ids) -> str:
+    async def work(session: AsyncSession) -> str:
+        version = await session.get(DocumentVersion, ids.version)
+        assert version is not None
+        return version.storage_key
+
+    with tenant_scope(ids.tenant):
+        return run(with_session(urls, work, commit=False))
+
+
+def _chunk_count(urls: DbUrls, ids: Ids) -> int:
+    async def work(session: AsyncSession) -> int:
+        rows = await session.scalars(select(Chunk).where(Chunk.document_version_id == ids.version))
+        return len(rows.all())
+
+    with tenant_scope(ids.tenant):
+        return run(with_session(urls, work, commit=False))
+
+
 @pytest.mark.usefixtures("worker")
-def test_default_pipeline_fails_honestly_until_it_is_built(
-    migrated_db: DbUrls, world: World
+def test_default_pipeline_keeps_chunks_but_never_marks_the_document_ready(
+    migrated_db: DbUrls, world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ids = _new_job(migrated_db, world.tenant_a)
+    pdf = PdfBuilder().text(72, 100, "Employees may book economy flights.").build()
+    store = MemoryStore({_storage_key(migrated_db, ids): pdf})
+    monkeypatch.setattr(pipeline_module, "get_object_store", lambda: store)
+
     assert _task(ids).get() == "failed"
+
     job, doc = _load(migrated_db, ids)
-    assert job.error_code == "pipeline-unavailable"
+    assert (job.error_code, job.attempts) == ("embedding-unavailable", 1)
+    assert "1 passages" in (job.error_detail or "")
     assert doc.status == DocumentStatus.FAILED
+    assert _chunk_count(migrated_db, ids) == 1  # kept for when indexing exists
+
+
+@pytest.mark.parametrize(
+    ("store", "code", "attempts"),
+    [
+        (MemoryStore(), "file-missing", 1),
+        (MemoryStore(broken=True), "temporarily-unavailable", ingest.MAX_RETRIES + 1),
+    ],
+)
+@pytest.mark.usefixtures("worker")
+def test_default_pipeline_storage_failures(
+    migrated_db: DbUrls,
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    store: MemoryStore,
+    code: str,
+    attempts: int,
+) -> None:
+    ids = _new_job(migrated_db, world.tenant_a)
+    monkeypatch.setattr(pipeline_module, "get_object_store", lambda: store)
+
+    assert _task(ids).get() == "failed"
+
+    job, _ = _load(migrated_db, ids)
+    assert (job.error_code, job.attempts) == (code, attempts)  # only unreachable is retried
+
+
+@pytest.mark.usefixtures("worker")
+def test_worker_without_storage_configuration_fails_without_retrying(
+    migrated_db: DbUrls, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unconfigured() -> MemoryStore:
+        raise StorageNotConfiguredError
+
+    ids = _new_job(migrated_db, world.tenant_a)
+    monkeypatch.setattr(pipeline_module, "get_object_store", unconfigured)
+
+    assert _task(ids).get() == "failed"
+
+    job, _ = _load(migrated_db, ids)
+    assert (job.error_code, job.attempts) == ("storage-not-configured", 1)
 
 
 @pytest.mark.usefixtures("worker")
