@@ -22,8 +22,9 @@ The default pipeline, ``ingest_stored_file``:
 4. Embeds the chunks and upserts their vectors into the tenant's namespace, deletes any
    leftover vectors of this version from an earlier, longer run, and waits until Pinecone
    (eventually consistent) shows exactly this version's records.
-5. Removes the vectors of the document's older versions, so search never returns
-   outdated text, and records the model on each chunk.
+5. Records the model on each chunk and marks the version indexed (``indexed_at``), which
+   makes it the version search serves; only then removes the vectors of the document's
+   older versions, so search never returns outdated text and never has a gap.
 
 Returning normally lets the job succeed and the document become ``ready``. If anything
 fails while indexing, this version's vectors are deleted again (best effort), so a
@@ -42,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from officemates.chunking import ChunkingConfig
 from officemates.core.config import get_settings
+from officemates.db.types import utcnow
 from officemates.documents.models import Chunk, Document, DocumentVersion
 from officemates.embeddings import Embedder, EmbeddingConfigError, EmbeddingError, get_embedder
 from officemates.identity.models import Tenant
@@ -138,15 +140,19 @@ async def ingest_stored_file(session: AsyncSession, version: DocumentVersion) ->
             raise
         raise translated from exc
 
-    try:
-        await _retire_older_versions(session, index, namespace, version)
-    except VectorIndexError as exc:  # this version is indexed; retry just the clean-up
-        raise _translate(exc) from exc
+    # This version becomes the one search serves *before* the old one's vectors go, so
+    # the document never drops out of search while it switches versions.
     await session.execute(
         update(Chunk)
         .where(Chunk.document_version_id == version.id)
         .values(embedding_model=embedder.model)
     )
+    version.indexed_at = utcnow()
+    await session.commit()
+    try:
+        await _retire_older_versions(session, index, namespace, version)
+    except VectorIndexError as exc:  # this version is live; retry just the clean-up
+        raise _translate(exc) from exc
     log.info(
         "ingest.indexed",
         chunks=len(chunks),

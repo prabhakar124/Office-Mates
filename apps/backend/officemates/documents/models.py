@@ -119,6 +119,9 @@ class DocumentVersion(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin, Ba
     page_count: Mapped[int | None] = mapped_column(Integer)  # set by the parser
     effective_date: Mapped[date | None] = mapped_column(Date)  # when the policy applies from
     parser_version: Mapped[str | None] = mapped_column(String(32))  # re-ingest on change
+    # When this version's vectors were verified in Pinecone. Search serves the newest
+    # indexed version of each document (migration 0006).
+    indexed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUIDBinary, ForeignKey("users.id", ondelete="SET NULL")
     )

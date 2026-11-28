@@ -1,9 +1,11 @@
 """In-process stand-ins for the embedding model, the vector index and file storage.
 
 ADR 003: anything a fake does must also be covered against the real service. The
-operations ``MemoryVectorIndex`` offers (upsert, list by id prefix, delete) are exactly
-the ones ``test_pinecone_contract.py`` and ``test_search_index.py`` check on Pinecone, and
-``FakeEmbedder`` is 8-dimensional to fit the small ``om-contract-test`` index.
+operations ``MemoryVectorIndex`` offers (upsert, list by id prefix, delete, and query
+with ``$eq``/``$in``/``$nin``/range/``$and`` filters) are exactly the ones
+``test_pinecone_contract.py``, ``test_search_index.py`` and ``test_retrieval_leakage.py``
+check on Pinecone, and ``FakeEmbedder`` is 8-dimensional to fit the small
+``om-contract-test`` index.
 """
 
 from __future__ import annotations
@@ -11,10 +13,13 @@ from __future__ import annotations
 import hashlib
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
 
 from officemates.chunking import estimate_tokens
+from officemates.retrieval.scope import RetrievalScope, SearchFilters
 from officemates.storage import ObjectNotFoundError, StorageUnavailableError
-from officemates.vectors import VectorRecord
+from officemates.vectors import VectorMatch, VectorRecord
 
 
 class FakeEmbedder:
@@ -61,6 +66,7 @@ class MemoryVectorIndex:
         self.fail: dict[str, BaseException] = {}
         self.fail_after_upsert: BaseException | None = None
         self.lag = 0
+        self.queries: list[Query] = []
 
     def _check(self, operation: str) -> None:
         if operation in self.fail:
@@ -95,6 +101,71 @@ class MemoryVectorIndex:
 
     def ids(self, namespace: str) -> list[str]:
         return sorted(self.namespaces.get(namespace, {}))
+
+    async def query(
+        self,
+        scope: RetrievalScope,
+        vector: Sequence[float],
+        *,
+        top_k: int,
+        filters: SearchFilters | None = None,
+    ) -> list[VectorMatch]:
+        if not isinstance(scope, RetrievalScope):
+            raise TypeError("VectorIndex.query needs a RetrievalScope")
+        flt = scope.pinecone_filter(filters)
+        self.queries.append(Query(scope.namespace, top_k, flt))
+        if scope.namespace is None:
+            return []
+        records = [
+            r for r in self.namespaces.get(scope.namespace, {}).values() if matches(r.metadata, flt)
+        ]
+        ranked = sorted(records, key=lambda r: (-_dot(vector, r.values), r.id))[:top_k]
+        return [VectorMatch(r.id, _dot(vector, r.values), dict(r.metadata)) for r in ranked]
+
+
+@dataclass(frozen=True)
+class Query:
+    namespace: str | None
+    top_k: int
+    filter: dict[str, Any] | None
+
+
+def _dot(a: Sequence[float], b: Sequence[float]) -> float:
+    return sum(x * y for x, y in zip(a, b, strict=True))
+
+
+def _compare(op: str, value: Any, arg: Any) -> bool:
+    if op == "$eq":
+        return bool(value == arg)
+    if op == "$in":
+        return value in arg
+    if op == "$nin":
+        return value not in arg
+    if op == "$gte":
+        return bool(value >= arg)
+    if op == "$gt":
+        return bool(value > arg)
+    if op == "$lte":
+        return bool(value <= arg)
+    if op == "$lt":
+        return bool(value < arg)
+    raise ValueError(f"the fake does not support {op}")
+
+
+def matches(metadata: dict[str, Any], flt: dict[str, Any] | None) -> bool:
+    """Pinecone filter semantics for the operators we use; a missing field never matches."""
+    if flt is None:
+        return True
+    if "$and" in flt:
+        return all(matches(metadata, clause) for clause in flt["$and"])
+    for field, condition in flt.items():
+        value = metadata.get(field)
+        if value is None:
+            return False
+        conditions = condition if isinstance(condition, dict) else {"$eq": condition}
+        if not all(_compare(op, value, arg) for op, arg in conditions.items()):
+            return False
+    return True
 
 
 class MemoryStore:

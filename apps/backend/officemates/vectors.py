@@ -8,8 +8,9 @@
 * Metadata is small and filter-only. **Chunk text is never sent**: it stays in MySQL and is
   loaded by ``chunk_id`` through the tenant-scoped ORM after retrieval.
 
-Queries will go through ``RetrievalScope`` (the next Phase 2 item), the only code path
-allowed to pick a namespace for reading.
+Reading has one entry point, ``VectorIndex.query``, and it takes a ``RetrievalScope``
+rather than a namespace: only the scope, built from the signed-in principal, decides
+which namespace is read and which filters are mandatory.
 
 The SDK is synchronous, so calls run in a worker thread. Failures are sorted into what
 the ingestion job does about them:
@@ -47,6 +48,7 @@ from pinecone import (
 )
 
 from officemates.core.config import Settings, get_settings
+from officemates.retrieval.scope import RetrievalScope, SearchFilters
 
 log = structlog.get_logger(__name__)
 
@@ -88,6 +90,13 @@ class VectorRecord:
     id: str
     values: list[float]
     metadata: Metadata
+
+
+@dataclass(frozen=True, slots=True)
+class VectorMatch:
+    id: str
+    score: float  # cosine similarity
+    metadata: dict[str, Any]
 
 
 def chunk_metadata(
@@ -221,6 +230,43 @@ class VectorIndex:
         ids = await self.list_ids(namespace, prefix)
         await self.delete_ids(namespace, ids)
         return len(ids)
+
+    async def query(
+        self,
+        scope: RetrievalScope,
+        vector: Sequence[float],
+        *,
+        top_k: int,
+        filters: SearchFilters | None = None,
+    ) -> list[VectorMatch]:
+        """The only read. Namespace and mandatory filters come from ``scope``, never from
+        the caller; ``filters`` are AND-ed after them."""
+        if not isinstance(scope, RetrievalScope):  # a namespace string must never get in
+            raise TypeError("VectorIndex.query needs a RetrievalScope")
+        if scope.namespace is None:
+            return []
+        if len(vector) != self.dimension:
+            raise ValueError(
+                f"query vector has {len(vector)} dimensions, the index {self.dimension}"
+            )
+        namespace, flt = scope.namespace, scope.pinecone_filter(filters)
+
+        def run() -> list[VectorMatch]:
+            response = self._index.query(
+                vector=list(vector),
+                top_k=top_k,
+                namespace=namespace,
+                filter=flt,
+                include_metadata=True,
+                include_values=False,
+            )
+            return [
+                VectorMatch(id=m.id, score=float(m.score or 0.0), metadata=dict(m.metadata or {}))
+                for m in response.matches
+            ]
+
+        matches: list[VectorMatch] = await self._call(run)
+        return matches
 
 
 @lru_cache
