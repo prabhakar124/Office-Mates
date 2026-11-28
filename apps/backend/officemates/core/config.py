@@ -51,6 +51,16 @@ class Settings(BaseSettings):
     s3_access_key_id: SecretStr | None = None
     s3_secret_access_key: SecretStr | None = None
 
+    # Embeddings (BLUEPRINT D4): a local fastembed model, run in the worker. The cache dir
+    # defaults to ~/.cache/officemates/fastembed; the Docker image bakes the model in.
+    embedding_model: str = "BAAI/bge-small-en-v1.5"
+    embedding_cache_dir: str | None = None
+    embedding_threads: int = Field(default=1, ge=1, le=32)  # per worker process
+
+    # Pinecone (ADR 003): one serverless index per environment, one namespace per tenant.
+    pinecone_api_key: SecretStr | None = None
+    pinecone_index: str | None = None  # e.g. om-chunks-local-v1
+
     # Upload limits (BLUEPRINT §6.1; per-tenant limits come later).
     max_upload_bytes: int = Field(default=25 * 1024 * 1024, ge=1, le=100 * 1024 * 1024)
     max_document_pages: int = Field(default=300, ge=1, le=5000)

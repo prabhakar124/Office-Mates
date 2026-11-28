@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 # One image for both the API and the Celery worker (different commands in compose.yaml).
 
-# ---------- build: resolve and install dependencies into /app/.venv ----------
-FROM python:3.13-slim AS builder
+# ---------- deps: resolve and install dependencies into /app/.venv ----------
+FROM python:3.13-slim AS deps
 COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /bin/uv
 
 ENV UV_COMPILE_BYTECODE=1 \
@@ -15,6 +15,17 @@ COPY pyproject.toml uv.lock README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-install-project
 
+# ---------- models: the embedding model, baked in so deploys never download it ----------
+# Built from `deps`, not `builder`, so a code change does not download it again. Keep the
+# default in step with Settings.embedding_model.
+FROM deps AS models
+ARG EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
+RUN HF_HUB_DISABLE_TELEMETRY=1 /app/.venv/bin/python -c \
+    "import sys; from fastembed import TextEmbedding; TextEmbedding(sys.argv[1], cache_dir='/opt/models')" \
+    "$EMBEDDING_MODEL"
+
+# ---------- build: install the project itself ----------
+FROM deps AS builder
 COPY officemates ./officemates
 # --reinstall-package: uv's cache only notices pyproject.toml changes, so without this an
 # image built after a source-only change would silently contain the previous code.
@@ -32,6 +43,11 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
+COPY --from=models --chown=app:app /opt/models /opt/models
+# The model is in the image: never reach out to HuggingFace at runtime.
+ENV OM_EMBEDDING_CACHE_DIR=/opt/models \
+    HF_HUB_OFFLINE=1 \
+    HF_HUB_DISABLE_TELEMETRY=1
 
 ARG GIT_SHA=dev
 ENV OM_GIT_SHA=$GIT_SHA

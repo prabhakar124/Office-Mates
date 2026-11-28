@@ -22,18 +22,25 @@ from officemates.documents.models import (
     IngestionJob,
     IngestionStatus,
 )
-from officemates.identity.models import Membership, Role
+from officemates.embeddings import EmbeddingConfigError, EmbeddingError
+from officemates.identity.models import Membership, Role, Tenant
 from officemates.ingestion import pipeline as pipeline_module
 from officemates.ingestion.errors import PermanentIngestionError, TransientIngestionError
 from officemates.ingestion.jobs import JobNotRetryableError, create_job, retry_job
 from officemates.main import create_app
 from officemates.storage import (
-    ObjectNotFoundError,
     StorageNotConfiguredError,
-    StorageUnavailableError,
+)
+from officemates.vectors import (
+    VectorIndexConfigError,
+    VectorIndexQuotaError,
+    VectorIndexUnavailableError,
+    VectorRecord,
+    tenant_namespace,
 )
 from officemates.workers import ingest
 from officemates.workers.runtime import WorkerRuntime, set_runtime
+from tests.fakes import FakeEmbedder, MemoryStore, MemoryVectorIndex
 from tests.integration.conftest import DbUrls
 from tests.integration.test_auth import API, _settings, csrf, register
 from tests.integration.test_tenant_isolation import World, run, with_session
@@ -156,21 +163,30 @@ def test_success_marks_job_succeeded_and_document_ready(
     assert doc.status == DocumentStatus.READY
 
 
-class MemoryStore:
-    """Files by key; ``broken`` makes every read fail like unreachable storage."""
+# ------------------------------------------------------ the default pipeline ----
+# File storage, the embedding model and Pinecone are in-memory fakes here (tests/fakes.py);
+# test_search_index.py runs the same flow against the real Pinecone service.
 
-    def __init__(self, files: dict[str, bytes] | None = None, *, broken: bool = False) -> None:
-        self.files = files or {}
-        self.broken = broken
-        self.reads = 0
 
-    async def get(self, key: str) -> bytes:
-        self.reads += 1
-        if self.broken:
-            raise StorageUnavailableError
-        if key not in self.files:
-            raise ObjectNotFoundError(key)
-        return self.files[key]
+@dataclass
+class Search:
+    store: MemoryStore
+    embedder: FakeEmbedder
+    index: MemoryVectorIndex
+
+
+@pytest.fixture
+def search(monkeypatch: pytest.MonkeyPatch) -> Search:
+    fakes = Search(MemoryStore(), FakeEmbedder(), MemoryVectorIndex())
+    monkeypatch.setattr(pipeline_module, "get_object_store", lambda: fakes.store)
+    monkeypatch.setattr(pipeline_module, "get_embedder", lambda: fakes.embedder)
+    monkeypatch.setattr(pipeline_module, "get_vector_index", lambda _dimension: fakes.index)
+    monkeypatch.setattr(pipeline_module, "VISIBILITY_POLL_SECONDS", 0.01)
+    return fakes
+
+
+POLICY = PdfBuilder().text(72, 100, "Employees may book economy flights.").build()
+NEWER_POLICY = PdfBuilder().text(72, 100, "Business class needs a director's approval.").build()
 
 
 def _storage_key(urls: DbUrls, ids: Ids) -> str:
@@ -183,51 +199,232 @@ def _storage_key(urls: DbUrls, ids: Ids) -> str:
         return run(with_session(urls, work, commit=False))
 
 
-def _chunk_count(urls: DbUrls, ids: Ids) -> int:
-    async def work(session: AsyncSession) -> int:
-        rows = await session.scalars(select(Chunk).where(Chunk.document_version_id == ids.version))
-        return len(rows.all())
+def _stored_job(
+    urls: DbUrls,
+    search: Search,
+    tenant: uuid.UUID,
+    *,
+    document: uuid.UUID | None = None,
+    data: bytes = POLICY,
+) -> Ids:
+    """A queued job whose version's file is in the (fake) store."""
+    ids = _new_job(urls, tenant, document=document)
+    search.store.files[_storage_key(urls, ids)] = data
+    return ids
+
+
+def _chunks(urls: DbUrls, ids: Ids) -> list[Chunk]:
+    async def work(session: AsyncSession) -> list[Chunk]:
+        rows = await session.scalars(
+            select(Chunk)
+            .where(Chunk.document_version_id == ids.version)
+            .order_by(Chunk.chunk_index)
+        )
+        return list(rows.all())
 
     with tenant_scope(ids.tenant):
         return run(with_session(urls, work, commit=False))
 
 
+def _stored_namespace(urls: DbUrls, tenant: uuid.UUID) -> str | None:
+    async def work(session: AsyncSession) -> str | None:
+        row = await session.get(Tenant, tenant)
+        assert row is not None
+        return row.pinecone_namespace
+
+    with tenant_scope(tenant):
+        return run(with_session(urls, work, commit=False))
+
+
+def _version_ids(search: Search, ids: Ids) -> list[str]:
+    prefix = f"{ids.version}#"
+    return [i for i in search.index.ids(tenant_namespace(ids.tenant)) if i.startswith(prefix)]
+
+
 @pytest.mark.usefixtures("worker")
-def test_default_pipeline_keeps_chunks_but_never_marks_the_document_ready(
-    migrated_db: DbUrls, world: World, monkeypatch: pytest.MonkeyPatch
+def test_default_pipeline_indexes_the_chunks_and_marks_the_document_ready(
+    migrated_db: DbUrls, world: World, search: Search
 ) -> None:
-    ids = _new_job(migrated_db, world.tenant_a)
-    pdf = PdfBuilder().text(72, 100, "Employees may book economy flights.").build()
-    store = MemoryStore({_storage_key(migrated_db, ids): pdf})
-    monkeypatch.setattr(pipeline_module, "get_object_store", lambda: store)
+    ids = _stored_job(migrated_db, search, world.tenant_a)
+
+    assert _task(ids).get() == "succeeded"
+
+    job, doc = _load(migrated_db, ids)
+    assert (job.status, job.attempts, doc.status) == ("succeeded", 1, DocumentStatus.READY)
+    chunks = _chunks(migrated_db, ids)
+    assert chunks
+    assert _version_ids(search, ids) == [c.vector_id for c in chunks]
+    assert all(c.embedding_model == FakeEmbedder.model for c in chunks)
+    assert _stored_namespace(migrated_db, ids.tenant) == tenant_namespace(ids.tenant)
+
+    record = search.index.namespaces[tenant_namespace(ids.tenant)][chunks[0].vector_id]
+    assert record.values == FakeEmbedder.vector(chunks[0].text)
+    assert record.metadata == {  # filter fields only: never the chunk text
+        "document_id": str(ids.document),
+        "document_version_id": str(ids.version),
+        "chunk_id": str(chunks[0].id),
+        "doc_type": "other",
+        "page_start": 1,
+    }
+
+
+@pytest.mark.usefixtures("worker")
+def test_one_worker_process_serves_every_tenant(
+    migrated_db: DbUrls, world: World, search: Search
+) -> None:
+    """Regression: the worker's event loop ran every job in the context of the first job
+    it ever ran, so the second tenant's job was looked up as the first tenant's (found
+    nothing, fail-closed) and silently skipped."""
+    first = _stored_job(migrated_db, search, world.tenant_a)
+    second = _stored_job(migrated_db, search, world.tenant_b)
+
+    assert _task(first).get() == "succeeded"  # both through the same runtime
+    assert _task(second).get() == "succeeded"
+
+    assert _version_ids(search, second) == [c.vector_id for c in _chunks(migrated_db, second)]
+    _, doc = _load(migrated_db, second)
+    assert doc.status == DocumentStatus.READY
+
+
+@pytest.mark.usefixtures("worker")
+def test_a_new_version_replaces_the_old_versions_vectors(
+    migrated_db: DbUrls, world: World, search: Search
+) -> None:
+    v1 = _stored_job(migrated_db, search, world.tenant_a)
+    assert _task(v1).get() == "succeeded"
+    v2 = _stored_job(migrated_db, search, world.tenant_a, document=v1.document, data=NEWER_POLICY)
+
+    assert _task(v2).get() == "succeeded"
+
+    assert _version_ids(search, v1) == []  # search never returns the outdated text
+    assert _version_ids(search, v2) == [c.vector_id for c in _chunks(migrated_db, v2)]
+    _, doc = _load(migrated_db, v2)
+    assert doc.status == DocumentStatus.READY
+
+
+@pytest.mark.usefixtures("worker")
+def test_an_older_versions_job_finishing_late_is_superseded(
+    migrated_db: DbUrls, world: World, search: Search
+) -> None:
+    v1 = _stored_job(migrated_db, search, world.tenant_a)
+    v2 = _stored_job(migrated_db, search, world.tenant_a, document=v1.document, data=NEWER_POLICY)
+    assert _task(v2).get() == "succeeded"
+
+    assert _task(v1).get() == "failed"
+
+    job, doc = _load(migrated_db, v1)
+    assert job.error_code == "superseded"
+    assert doc.status == DocumentStatus.READY  # the newer version still decides
+    assert _version_ids(search, v1) == []
+
+
+@pytest.mark.usefixtures("worker")
+def test_leftover_vectors_from_a_longer_earlier_run_are_removed(
+    migrated_db: DbUrls, world: World, search: Search
+) -> None:
+    ids = _stored_job(migrated_db, search, world.tenant_a)
+    leftover = VectorRecord(f"{ids.version}#99", FakeEmbedder.vector("old"), {"doc_type": "x"})
+    run(search.index.upsert(tenant_namespace(ids.tenant), [leftover]))
+
+    assert _task(ids).get() == "succeeded"
+
+    assert f"{ids.version}#99" not in _version_ids(search, ids)
+
+
+@pytest.mark.usefixtures("worker")
+def test_waits_until_the_index_shows_the_new_records(
+    migrated_db: DbUrls, world: World, search: Search
+) -> None:
+    search.index.lag = 4  # the first listings come back empty, as before replication
+    ids = _stored_job(migrated_db, search, world.tenant_a)
+
+    assert _task(ids).get() == "succeeded"
+
+    job, _ = _load(migrated_db, ids)
+    assert job.attempts == 1  # waited, did not fail
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "attempts"),
+    [
+        (VectorIndexQuotaError("quota"), "search-quota-exceeded", 1),
+        (VectorIndexConfigError("bad request"), "search-not-configured", 1),
+        (VectorIndexUnavailableError("503"), "temporarily-unavailable", ingest.MAX_RETRIES + 1),
+    ],
+)
+@pytest.mark.usefixtures("worker")
+def test_a_failed_write_leaves_no_vectors_behind(
+    migrated_db: DbUrls,
+    world: World,
+    search: Search,
+    error: Exception,
+    code: str,
+    attempts: int,
+) -> None:
+    search.index.fail_after_upsert = error  # records written, then the call fails
+    ids = _stored_job(migrated_db, search, world.tenant_a)
 
     assert _task(ids).get() == "failed"
 
     job, doc = _load(migrated_db, ids)
-    assert (job.error_code, job.attempts) == ("embedding-unavailable", 1)
-    assert "1 passages" in (job.error_detail or "")
+    assert (job.error_code, job.attempts) == (code, attempts)
     assert doc.status == DocumentStatus.FAILED
-    assert _chunk_count(migrated_db, ids) == 1  # kept for when indexing exists
+    assert _version_ids(search, ids) == []  # a half-indexed version is never searchable
+    assert _chunks(migrated_db, ids)  # the chunk text stays in MySQL
 
 
 @pytest.mark.parametrize(
-    ("store", "code", "attempts"),
+    ("error", "code", "attempts"),
     [
-        (MemoryStore(), "file-missing", 1),
-        (MemoryStore(broken=True), "temporarily-unavailable", ingest.MAX_RETRIES + 1),
+        (VectorIndexConfigError("index missing"), "search-not-configured", 1),
+        (VectorIndexQuotaError("quota"), "search-quota-exceeded", 1),
+        (VectorIndexUnavailableError("down"), "temporarily-unavailable", ingest.MAX_RETRIES + 1),
+        (EmbeddingConfigError("unknown model"), "search-not-configured", 1),
+        (EmbeddingError("download failed"), "temporarily-unavailable", ingest.MAX_RETRIES + 1),
+    ],
+)
+@pytest.mark.usefixtures("worker")
+def test_index_and_model_problems_are_found_before_any_work(
+    migrated_db: DbUrls,
+    world: World,
+    search: Search,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    code: str,
+    attempts: int,
+) -> None:
+    def broken(*_: object) -> object:
+        raise error
+
+    target = "get_embedder" if isinstance(error, EmbeddingError) else "get_vector_index"
+    monkeypatch.setattr(pipeline_module, target, broken)
+    ids = _stored_job(migrated_db, search, world.tenant_a)
+
+    assert _task(ids).get() == "failed"
+
+    job, _ = _load(migrated_db, ids)
+    assert (job.error_code, job.attempts) == (code, attempts)
+    assert _chunks(migrated_db, ids) == []  # failed fast: nothing was parsed or stored
+
+
+@pytest.mark.parametrize(
+    ("broken", "code", "attempts"),
+    [
+        (False, "file-missing", 1),
+        (True, "temporarily-unavailable", ingest.MAX_RETRIES + 1),
     ],
 )
 @pytest.mark.usefixtures("worker")
 def test_default_pipeline_storage_failures(
     migrated_db: DbUrls,
     world: World,
-    monkeypatch: pytest.MonkeyPatch,
-    store: MemoryStore,
+    search: Search,
+    broken: bool,
     code: str,
     attempts: int,
 ) -> None:
-    ids = _new_job(migrated_db, world.tenant_a)
-    monkeypatch.setattr(pipeline_module, "get_object_store", lambda: store)
+    search.store.broken = broken
+    ids = _new_job(migrated_db, world.tenant_a)  # its file was never stored
 
     assert _task(ids).get() == "failed"
 
@@ -235,7 +432,7 @@ def test_default_pipeline_storage_failures(
     assert (job.error_code, job.attempts) == (code, attempts)  # only unreachable is retried
 
 
-@pytest.mark.usefixtures("worker")
+@pytest.mark.usefixtures("worker", "search")
 def test_worker_without_storage_configuration_fails_without_retrying(
     migrated_db: DbUrls, world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

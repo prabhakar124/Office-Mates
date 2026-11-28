@@ -37,15 +37,25 @@ class PermanentIngestionError(IngestionError):
     transient = False
 
 
-class EmbeddingUnavailableError(PermanentIngestionError):
-    """Parsing and chunking worked, but embedding and indexing are not built yet.
+# Jobs that failed before indexing existed carry this code; `requeue_ingestion` finds them.
+EMBEDDING_UNAVAILABLE = "embedding-unavailable"
 
-    The job fails on purpose so the document is never shown as searchable before it is.
-    Its chunks are kept; retrying the job once indexing exists completes it.
-    """
 
-    code = "embedding-unavailable"
-    detail = "Text was extracted, but search indexing is not available yet."
+class SupersededVersionError(PermanentIngestionError):
+    """A newer version of the document exists: only the latest version is searchable."""
+
+    code = "superseded"
+    detail = "A newer version of this document was uploaded, so this one is not indexed."
+
+
+class SearchNotConfiguredError(PermanentIngestionError):
+    code = "search-not-configured"
+    detail = "Search indexing is not set up correctly. An administrator needs to fix it."
+
+
+class SearchQuotaExceededError(PermanentIngestionError):
+    code = "search-quota-exceeded"
+    detail = "The search service's monthly quota is used up. Retry once it resets."
 
 
 class StoredFileMissingError(PermanentIngestionError):

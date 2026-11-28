@@ -34,6 +34,11 @@ from officemates.workers.runtime import get_runtime
 INGEST_QUEUE = "ingest"
 TASK_NAME = "ingest.process_version"
 MAX_RETRIES = 5
+# Embedding a large document on the CPU takes minutes (about 1,500 chunks for 300 pages),
+# so ingestion gets longer limits than the app default. Redis's visibility timeout
+# (celery_app.py) must stay above TIME_LIMIT_SECONDS plus the longest backoff.
+SOFT_TIME_LIMIT_SECONDS = 1740
+TIME_LIMIT_SECONDS = 1800
 BACKOFF_BASE_SECONDS = 10.0
 BACKOFF_MAX_SECONDS = 600.0
 
@@ -52,7 +57,14 @@ def _is_transient(exc: BaseException) -> bool:
     return isinstance(exc, SoftTimeLimitExceeded)
 
 
-@celery_app.task(bind=True, name=TASK_NAME, max_retries=MAX_RETRIES, acks_late=True)
+@celery_app.task(
+    bind=True,
+    name=TASK_NAME,
+    max_retries=MAX_RETRIES,
+    acks_late=True,
+    soft_time_limit=SOFT_TIME_LIMIT_SECONDS,
+    time_limit=TIME_LIMIT_SECONDS,
+)
 def process_version(self: Any, tenant_id: str, job_id: str) -> str:
     task = self  # the bound celery.Task (Celery is untyped)
     request = task.request

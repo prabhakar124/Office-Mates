@@ -98,7 +98,7 @@ def test_chunks_are_stored_with_their_metadata(migrated_db: DbUrls, world: World
     assert all(c.embedding_model is None for c in chunks)  # not embedded yet
     assert all(c.token_count <= SMALL.max_tokens for c in chunks)
     row = _version_row(migrated_db, world.tenant_a, version)
-    assert row.parser_version == "parse-1/chunk-1"
+    assert row.parser_version == "parse-1/chunk-2"
     assert row.page_count is None  # Markdown has no pages
 
 

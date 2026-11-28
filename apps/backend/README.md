@@ -28,3 +28,28 @@ docker compose run --rm api python -m officemates.scripts.create_user --email yo
 - `--reset-password` sets a new password for an existing user and signs them out everywhere.
 - Roles: `owner`, `admin`, `editor`, `member`, `viewer` (default `owner`).
 - Every account created or reset this way is written to the organisation's audit log.
+
+## Search indexing (Pinecone)
+
+Uploaded documents become searchable once the worker has embedded their chunks (local
+model `BAAI/bge-small-en-v1.5`) and stored the vectors in Pinecone. Each environment has
+one index, created once (it is never created by the app):
+
+```bash
+uv run python -m officemates.scripts.pinecone_index ensure    # create if missing, then check
+uv run python -m officemates.scripts.pinecone_index check     # check only
+# with Docker Compose (uses PINECONE_API_KEY and PINECONE_INDEX from the root .env)
+docker compose run --rm worker python -m officemates.scripts.pinecone_index ensure
+```
+
+Documents uploaded before indexing existed ended with `embedding-unavailable`. Queue them
+again (add `--dry-run` to only count them):
+
+```bash
+docker compose run --rm worker python -m officemates.scripts.requeue_ingestion
+```
+
+- The model downloads once (~67 MB) to `~/.cache/officemates/fastembed`; the Docker image
+  has it baked in and never downloads at runtime.
+- Tests that load the real model are marked `embedding_model`; tests against the real
+  Pinecone service are marked `pinecone` and need `PINECONE_API_KEY`.

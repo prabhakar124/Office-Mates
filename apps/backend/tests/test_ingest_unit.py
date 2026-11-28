@@ -29,7 +29,8 @@ def test_ingest_tasks_route_to_the_ingest_queue() -> None:
     assert app.conf.task_routes == {"ingest.*": {"queue": "ingest"}}
     assert "officemates.workers.ingest" in app.conf.include
     # A healthy task must never be re-delivered to a second worker while it runs.
-    longest_wait = app.conf.task_time_limit + ingest.BACKOFF_MAX_SECONDS
+    longest_task = max(app.conf.task_time_limit, ingest.TIME_LIMIT_SECONDS)
+    longest_wait = longest_task + ingest.BACKOFF_MAX_SECONDS
     assert app.conf.broker_transport_options["visibility_timeout"] > longest_wait
 
 
@@ -37,6 +38,8 @@ def test_task_is_late_acked_with_bounded_retries() -> None:
     assert ingest.process_version.name == "ingest.process_version"
     assert ingest.process_version.acks_late is True
     assert ingest.process_version.max_retries == ingest.MAX_RETRIES
+    assert ingest.process_version.soft_time_limit < ingest.process_version.time_limit
+    assert ingest.process_version.time_limit == ingest.TIME_LIMIT_SECONDS
 
 
 @pytest.mark.parametrize("retries", range(10))

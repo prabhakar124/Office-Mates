@@ -24,6 +24,8 @@ dependencies = [
     "pypdfium2>=4.30",
     "boto3>=1.35",
     "python-multipart>=0.0.20",
+    "pinecone>=10.3",
+    "fastembed>=0.7",
 ]
 
 [dependency-groups]
@@ -33,7 +35,6 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "pre-commit>=4",
-    "pinecone>=7",
     "reportlab>=4.2",
 ]
 
@@ -77,12 +78,13 @@ packages = ["officemates", "tests"]
 module = ["celery", "celery.*"]
 ignore_missing_imports = true
 
-# pypdfium2 (PDF render modes), lxml (under python-docx), boto3/botocore (S3) and
-# reportlab (test fixtures only) ship no type hints either.
+# pypdfium2 (PDF render modes), lxml (under python-docx), boto3/botocore (S3),
+# onnxruntime (under fastembed) and reportlab (test fixtures only) ship no type hints either.
 [[tool.mypy.overrides]]
 module = [
     "pypdfium2", "pypdfium2.*", "lxml", "lxml.*", "reportlab", "reportlab.*",
     "boto3", "boto3.*", "botocore", "botocore.*",
+    "onnxruntime", "onnxruntime.*",
 ]
 ignore_missing_imports = true
 
@@ -97,4 +99,5 @@ addopts = "-ra --strict-markers"
 markers = [
     "integration: needs the MySQL container from Docker Compose (database officemates_test)",
     "pinecone: needs PINECONE_API_KEY; runs against the real Pinecone service",
+    "embedding_model: loads the real embedding model (downloads ~67 MB on first run)",
 ]

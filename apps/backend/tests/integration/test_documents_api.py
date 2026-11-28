@@ -30,6 +30,7 @@ from officemates.main import create_app
 from officemates.storage import ObjectNotFoundError, S3ObjectStore
 from officemates.workers import ingest
 from officemates.workers.runtime import WorkerRuntime, set_runtime
+from tests.fakes import FakeEmbedder, MemoryVectorIndex
 from tests.integration.conftest import DbUrls
 from tests.integration.test_auth import API, _settings, csrf, db_rows, register
 from tests.integration.test_tenant_isolation import run, with_session
@@ -326,28 +327,32 @@ def test_stored_file_is_removed_when_the_rows_cannot_be_saved(
 # -------------------------------------------------- upload → ingestion task ----
 
 
-def test_uploaded_file_becomes_chunks_but_is_not_marked_searchable(
+def test_uploaded_file_is_chunked_indexed_and_ready(
     migrated_db: DbUrls,
     client: TestClient,
     s3_store: S3ObjectStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Real storage and MySQL; in-memory embedder and index (test_search_index.py runs
+    the same flow against the real Pinecone service)."""
     me = register(client)
     markdown = b"# Travel\n\nEconomy for short trips.\n\n## Hotels\n\nStay within the cap.\n"
     body = _upload(client, "travel.md", markdown).json()
 
+    index = MemoryVectorIndex()
     monkeypatch.setattr(pipeline_module, "get_object_store", lambda: s3_store)
+    monkeypatch.setattr(pipeline_module, "get_embedder", FakeEmbedder)
+    monkeypatch.setattr(pipeline_module, "get_vector_index", lambda _dimension: index)
     set_runtime(WorkerRuntime(migrated_db.app, pool_size=1))
     try:
         result = ingest.process_version.apply(args=[me["tenant"]["id"], body["job"]["id"]])
     finally:
         set_runtime(None)
 
-    assert result.get() == "failed"
+    assert result.get() == "succeeded"
     job_id = uuid.UUID(body["job"]["id"])
     [job] = db_rows(migrated_db, select(IngestionJob).where(IngestionJob.id == job_id))
-    assert job.error_code == "embedding-unavailable"
-    assert "1 passages" in (job.error_detail or "")
+    assert (job.status, job.error_code) == ("succeeded", None)
     chunks = db_rows(
         migrated_db,
         select(Chunk).where(Chunk.document_version_id == uuid.UUID(body["version"]["id"])),
@@ -357,5 +362,7 @@ def test_uploaded_file_becomes_chunks_but_is_not_marked_searchable(
     assert chunks[0].text == (
         "# Travel\n\nEconomy for short trips.\n\n## Hotels\n\nStay within the cap."
     )
+    assert index.ids(f"t_{me['tenant']['id']}") == [chunks[0].vector_id]
+    assert chunks[0].embedding_model == FakeEmbedder.model
     detail = client.get(f"{API}/documents/{body['document']['id']}").json()
-    assert detail["status"] == "failed"  # never "ready" before it can be searched
+    assert detail["status"] == "ready"
