@@ -15,6 +15,7 @@ process at a time).
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import os
 from collections.abc import Awaitable, Callable
 
@@ -38,8 +39,13 @@ class WorkerRuntime:
         self._factory: async_sessionmaker[AsyncSession] | None = None
 
     def run[T](self, work: Callable[[async_sessionmaker[AsyncSession]], Awaitable[T]]) -> T:
-        """Run ``work(session_factory)`` to completion on this process's event loop."""
-        return self._runner.run(self._call(work))
+        """Run ``work(session_factory)`` to completion on this process's event loop.
+
+        The coroutine runs in a copy of the *caller's* context: its tenant scope and log
+        fields. Without ``context=``, ``asyncio.Runner`` reuses the context it captured on
+        its first run, so every later task would run as the first task's tenant.
+        """
+        return self._runner.run(self._call(work), context=contextvars.copy_context())
 
     async def _call[T](self, work: Callable[[async_sessionmaker[AsyncSession]], Awaitable[T]]) -> T:
         if self._factory is None:  # created on the runner's loop, used only there

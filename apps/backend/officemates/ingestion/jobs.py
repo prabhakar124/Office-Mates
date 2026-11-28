@@ -172,8 +172,11 @@ async def run_job(
     async with factory() as session:
         claim = await _claim(session, job_id)
         await session.commit()
-    if claim is None:
-        bound.info("ingest.skipped")
+    if isinstance(claim, str):
+        if claim == "not-found":  # wrong tenant in the message, or a purged job: look into it
+            bound.warning("ingest.skipped", reason=claim)
+        else:  # a duplicate delivery, or a deleted document: expected
+            bound.info("ingest.skipped", reason=claim)
         return RunResult(Outcome.SKIPPED)
     bound = bound.bind(document_version_id=str(claim.version_id), attempt=claim.attempt)
     bound.info("ingest.started")
@@ -220,15 +223,18 @@ async def _run_pipeline(
     return None
 
 
-async def _claim(session: AsyncSession, job_id: uuid.UUID) -> _Claim | None:
+async def _claim(session: AsyncSession, job_id: uuid.UUID) -> _Claim | str:
+    """The claimed job, or why there is nothing to do."""
     job = await session.get(IngestionJob, job_id, with_for_update=True)
-    if job is None or job.status in FINAL_STATUSES:
-        return None
+    if job is None:
+        return "not-found"
+    if job.status in FINAL_STATUSES:
+        return "already-final"
     version = await session.get(DocumentVersion, job.document_version_id)
     document = await session.get(Document, version.document_id) if version else None
     if version is None or document is None or document.status == DocumentStatus.DELETED:
         _close(job, IngestionStatus.FAILED, "document-deleted", "The document was deleted.")
-        return None
+        return "document-deleted"
 
     job.status = IngestionStatus.RUNNING
     job.attempts += 1
