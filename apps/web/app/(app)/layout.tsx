@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+
 import { AppSidebar } from "@/components/app-sidebar";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Separator } from "@/components/ui/separator";
@@ -8,6 +10,16 @@ import { SessionGate } from "@/lib/auth/session";
 
 /** Signed-in application shell: nothing inside renders until the session is confirmed. */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
+  // The gate and the sidebar read the pathname, which on pages with an id in the URL
+  // (/knowledge/[id]) is only known at request time: the skeleton is prerendered instead.
+  return (
+    <Suspense fallback={<ShellSkeleton />}>
+      <AppShell>{children}</AppShell>
+    </Suspense>
+  );
+}
+
+function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <SessionGate fallback={<ShellSkeleton />}>
       <SidebarProvider>

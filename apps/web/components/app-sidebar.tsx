@@ -38,11 +38,16 @@ interface NavItem {
 const NAV: NavItem[] = [
   { title: "Overview", href: "/", icon: LayoutDashboard },
   { title: "Assistant", href: "/assistant", icon: MessageSquare, comingInPhase: 3 },
-  { title: "Knowledge Hub", href: "/knowledge", icon: BookOpen, comingInPhase: 2 },
+  { title: "Knowledge Hub", href: "/knowledge", icon: BookOpen },
   { title: "Tickets & Reports", href: "/workflows", icon: Ticket, comingInPhase: 7 },
   { title: "Security Center", href: "/security", icon: ShieldCheck, comingInPhase: 8 },
   { title: "Evaluation", href: "/evaluation", icon: FlaskConical, comingInPhase: 4 },
 ];
+
+/** The current page is this item's page or one below it (/knowledge/[id]). */
+function isActive(pathname: string, href: string): boolean {
+  return pathname === href || (href !== "/" && pathname.startsWith(`${href}/`));
+}
 
 export function AppSidebar() {
   const pathname = usePathname();
@@ -86,7 +91,7 @@ export function AppSidebar() {
                 return (
                   <SidebarMenuItem key={item.href}>
                     <SidebarMenuButton
-                      isActive={pathname === item.href}
+                      isActive={isActive(pathname, item.href)}
                       tooltip={item.title}
                       render={<Link href={item.href} />}
                     >
@@ -103,7 +108,7 @@ export function AppSidebar() {
 
       <SidebarFooter>
         <p className="text-muted-foreground px-2 text-xs group-data-[collapsible=icon]:hidden">
-          Phase 1 · sign-in
+          Phase 2 · knowledge hub
         </p>
       </SidebarFooter>
       <SidebarRail />

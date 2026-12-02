@@ -9,7 +9,7 @@ export default function OverviewPage() {
         <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
         <p className="text-muted-foreground text-sm">
           You are signed in. The workspace features in the sidebar are enabled as each phase is
-          completed; the Knowledge Hub comes next.
+          completed: the Knowledge Hub is open, and the Assistant comes next.
         </p>
       </div>
 

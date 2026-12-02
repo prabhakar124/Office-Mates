@@ -27,6 +27,13 @@ const nextConfig: NextConfig = {
   },
   cacheComponents: true,
   partialPrefetching: true,
+  experimental: {
+    // Because proxy.ts exists, Next.js buffers every request body, the rewritten /api/v1/*
+    // ones included, and silently cuts it off at 10 MB by default: a larger upload reached
+    // FastAPI truncated. Allow the API's own ceiling (MAX_UPLOAD_BYTES may go up to 100 MB,
+    // plus multipart overhead); FastAPI enforces the configured limit itself.
+    proxyClientMaxBodySize: "101mb",
+  },
   turbopack: {
     rules: {
       "*.css": {

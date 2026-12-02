@@ -64,6 +64,7 @@ export function createBrowserApi(deps: BrowserApiDeps) {
     }
   }
 
+  /** Renew the session once (shared by concurrent callers); true if it worked. */
   function refresh(): Promise<boolean> {
     refreshing ??= send("/auth/refresh", { method: "POST" })
       .then((r) => r.ok)
@@ -95,7 +96,7 @@ export function createBrowserApi(deps: BrowserApiDeps) {
     );
   }
 
-  return { request };
+  return { request, refresh };
 }
 
 let shared: ReturnType<typeof createBrowserApi> | null = null;
