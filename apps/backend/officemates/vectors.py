@@ -226,6 +226,14 @@ class VectorIndex:
 
             await self._call(run)
 
+    async def update_metadata(self, namespace: str, record_id: str, metadata: Metadata) -> None:
+        """Replace the filter fields of one record (its vector stays as it is)."""
+
+        def run() -> None:
+            self._index.update(id=record_id, set_metadata=metadata, namespace=namespace)
+
+        await self._call(run)
+
     async def delete_prefix(self, namespace: str, prefix: str) -> int:
         ids = await self.list_ids(namespace, prefix)
         await self.delete_ids(namespace, ids)

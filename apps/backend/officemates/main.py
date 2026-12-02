@@ -33,6 +33,7 @@ from officemates.db.session import (
     database_readiness_check,
 )
 from officemates.storage import ObjectStore, S3ObjectStore
+from officemates.workers.documents import dispatch_metadata_sync, dispatch_vector_purge
 from officemates.workers.ingest import dispatch_ingestion
 
 API_PREFIX = "/api/v1"
@@ -74,6 +75,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
     # Sends a committed ingestion job to the worker; tests swap in a recorder.
     app.state.dispatch_ingestion = dispatch_ingestion
+    app.state.dispatch_vector_purge = dispatch_vector_purge
+    app.state.dispatch_metadata_sync = dispatch_metadata_sync
     app.state.readiness = ReadinessRegistry()
     if engine is not None:
         app.state.readiness.register("mysql", database_readiness_check(engine))

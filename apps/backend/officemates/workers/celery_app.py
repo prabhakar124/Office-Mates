@@ -26,7 +26,11 @@ def create_celery(settings: Settings | None = None) -> Celery:
         "officemates",
         broker=with_db(redis_url, 0),
         backend=with_db(redis_url, 1),
-        include=["officemates.workers.tasks", "officemates.workers.ingest"],
+        include=[
+            "officemates.workers.tasks",
+            "officemates.workers.ingest",
+            "officemates.workers.documents",
+        ],
     )
     app.conf.update(
         task_serializer="json",

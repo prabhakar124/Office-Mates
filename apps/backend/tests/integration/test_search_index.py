@@ -231,3 +231,20 @@ def test_uploaded_pdf_becomes_ready_with_vectors_in_its_tenant_namespace(
         )
         assert _ids(vector_index, namespace, f"{v2['version']['id']}#")
         assert client.get(f"{API}/documents/{v1['document']['id']}").json()["status"] == "ready"
+
+
+def test_metadata_can_be_replaced_in_place(vector_index: VectorIndex, namespace: str) -> None:
+    run(
+        vector_index.upsert(
+            namespace, [VectorRecord("v1#0", FakeEmbedder.vector("x"), {"doc_type": "policy"})]
+        )
+    )
+    eventually(lambda: _ids(vector_index, namespace, "v1#"), lambda ids: ids == ["v1#0"])
+
+    run(vector_index.update_metadata(namespace, "v1#0", {"doc_type": "sop", "chunk_id": "c"}))
+
+    def metadata() -> dict[str, Any]:
+        fetched = vector_index._index.fetch(ids=["v1#0"], namespace=namespace)
+        return dict(fetched.vectors["v1#0"].metadata or {})
+
+    assert eventually(metadata, lambda m: m.get("doc_type") == "sop")["chunk_id"] == "c"

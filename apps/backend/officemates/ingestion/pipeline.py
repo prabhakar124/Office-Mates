@@ -44,7 +44,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from officemates.chunking import ChunkingConfig
 from officemates.core.config import get_settings
 from officemates.db.types import utcnow
-from officemates.documents.models import Chunk, Document, DocumentVersion
+from officemates.documents.models import Chunk, Document, DocumentStatus, DocumentVersion
 from officemates.embeddings import Embedder, EmbeddingConfigError, EmbeddingError, get_embedder
 from officemates.identity.models import Tenant
 from officemates.ingestion.content import store_content
@@ -131,8 +131,15 @@ async def ingest_stored_file(session: AsyncSession, version: DocumentVersion) ->
         expected = {r.id for r in records}
         await _remove_leftovers(index, namespace, version, expected)
         await _wait_until_visible(index, namespace, version, expected)
+        # End the read snapshot first: MySQL's REPEATABLE READ would otherwise keep showing
+        # the data as it was when this transaction began, hiding a new version or a
+        # delete committed while the vectors were being written.
+        await session.commit()
         if await _newer_version_exists(session, version):  # uploaded while this job ran
             raise SupersededVersionError
+        current = await session.get(Document, version.document_id, populate_existing=True)
+        if current is None or current.status == DocumentStatus.DELETED:  # deleted meanwhile
+            raise SupersededVersionError("The document was deleted while it was being processed.")
     except Exception as exc:
         await _discard_vectors(index, namespace, version)
         translated = _translate(exc)

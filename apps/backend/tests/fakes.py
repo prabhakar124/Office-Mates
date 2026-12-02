@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -67,6 +67,8 @@ class MemoryVectorIndex:
         self.fail_after_upsert: BaseException | None = None
         self.lag = 0
         self.queries: list[Query] = []
+        # Runs right after a successful upsert, e.g. to delete the document mid-indexing.
+        self.after_upsert: Callable[[], Awaitable[None]] | None = None
 
     def _check(self, operation: str) -> None:
         if operation in self.fail:
@@ -80,6 +82,8 @@ class MemoryVectorIndex:
             stored[record.id] = record
         if self.fail_after_upsert is not None:
             raise self.fail_after_upsert
+        if self.after_upsert is not None:
+            await self.after_upsert()
 
     async def list_ids(self, namespace: str, prefix: str) -> list[str]:
         self._check("list")
@@ -93,6 +97,15 @@ class MemoryVectorIndex:
         stored = self.namespaces.get(namespace, {})
         for record_id in ids:
             stored.pop(record_id, None)
+
+    async def update_metadata(
+        self, namespace: str, record_id: str, metadata: dict[str, Any]
+    ) -> None:
+        self._check("update")
+        stored = self.namespaces.get(namespace, {})
+        if record_id in stored:  # Pinecone ignores updates of unknown ids
+            old = stored[record_id]
+            stored[record_id] = VectorRecord(old.id, old.values, dict(metadata))
 
     async def delete_prefix(self, namespace: str, prefix: str) -> int:
         ids = [i for i in self.namespaces.get(namespace, {}) if i.startswith(prefix)]

@@ -85,13 +85,39 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List Documents
+         * @description Newest first. Deleted documents are never listed.
+         */
+        get: operations["list_documents_api_v1_documents_get"];
         put?: never;
         /**
          * Upload
          * @description Upload a new document. Returns 202: it is searchable once its job succeeds.
          */
         post: operations["upload_api_v1_documents_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Upload Limits
+         * @description What an upload may be. The browser checks a file against it before sending it: a
+         *     body over the limit is refused from its Content-Length and the connection closed, which
+         *     a browser can only report as a network error.
+         */
+        get: operations["upload_limits_api_v1_documents_limits_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -107,6 +133,54 @@ export interface paths {
         };
         /** Get Document */
         get: operations["get_document_api_v1_documents__document_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Document
+         * @description Soft delete: gone from the list and from search at once; vectors removed after.
+         */
+        delete: operations["delete_document_api_v1_documents__document_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Document
+         * @description Rename or re-type a document. A new type is also written to its vectors' filters.
+         */
+        patch: operations["update_document_api_v1_documents__document_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/documents/{document_id}/chunks/{chunk_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Chunk
+         * @description One passage of a document, for citation previews.
+         */
+        get: operations["get_chunk_api_v1_documents__document_id__chunks__chunk_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/{document_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download Document
+         * @description The original file, as an attachment (never rendered inline on our origin).
+         */
+        get: operations["download_document_api_v1_documents__document_id__download_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -294,6 +368,34 @@ export interface components {
              */
             status: "ok" | "fail";
         };
+        /** ChunkOut */
+        ChunkOut: {
+            /** Chunk Index */
+            chunk_index: number;
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /**
+             * Document Version Id
+             * Format: uuid
+             */
+            document_version_id: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Page End */
+            page_end: number | null;
+            /** Page Start */
+            page_start: number | null;
+            /** Section Path */
+            section_path: string[];
+            /** Text */
+            text: string;
+        };
         /** DocumentDetailOut */
         DocumentDetailOut: {
             /**
@@ -316,7 +418,7 @@ export interface components {
              */
             updated_at: string;
             /** Versions */
-            versions: components["schemas"]["VersionOut"][];
+            versions: components["schemas"]["VersionDetailOut"][];
         };
         /** DocumentOut */
         DocumentOut: {
@@ -340,16 +442,53 @@ export interface components {
              */
             updated_at: string;
         };
+        /** DocumentPage */
+        DocumentPage: {
+            /** Items */
+            items: components["schemas"]["DocumentSummaryOut"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
         /**
          * DocumentStatus
          * @enum {string}
          */
         DocumentStatus: "queued" | "processing" | "ready" | "failed" | "deleted";
+        /** DocumentSummaryOut */
+        DocumentSummaryOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            doc_type: components["schemas"]["DocumentType"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            latest_job: components["schemas"]["IngestionJobOut"] | null;
+            latest_version: components["schemas"]["VersionOut"] | null;
+            status: components["schemas"]["DocumentStatus"];
+            /** Title */
+            title: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
         /**
          * DocumentType
          * @enum {string}
          */
         DocumentType: "policy" | "handbook" | "sop" | "report" | "other";
+        /** DocumentUpdate */
+        DocumentUpdate: {
+            doc_type?: components["schemas"]["DocumentType"] | null;
+            /** Title */
+            title?: string | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -466,6 +605,19 @@ export interface components {
             /** Slug */
             slug: string;
         };
+        /** UploadLimitsOut */
+        UploadLimitsOut: {
+            /**
+             * Extensions
+             * @description File name endings accepted, e.g. .pdf
+             */
+            extensions: string[];
+            /**
+             * Max Upload Bytes
+             * @description Largest file accepted, in bytes
+             */
+            max_upload_bytes: number;
+        };
         /** UploadOut */
         UploadOut: {
             document: components["schemas"]["DocumentOut"];
@@ -496,6 +648,36 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** VersionDetailOut */
+        VersionDetailOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Effective Date */
+            effective_date: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Indexed At */
+            indexed_at: string | null;
+            latest_job: components["schemas"]["IngestionJobOut"] | null;
+            /** Mime Type */
+            mime_type: string;
+            /** Original Filename */
+            original_filename: string;
+            /** Page Count */
+            page_count: number | null;
+            /** Sha256 */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Version No */
+            version_no: number;
         };
         /** VersionOut */
         VersionOut: {
@@ -646,6 +828,42 @@ export interface operations {
             };
         };
     };
+    list_documents_api_v1_documents_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["DocumentStatus"][] | null;
+                doc_type?: components["schemas"]["DocumentType"][] | null;
+                /** @description Words in the title */
+                q?: string | null;
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     upload_api_v1_documents_post: {
         parameters: {
             query?: never;
@@ -679,6 +897,26 @@ export interface operations {
             };
         };
     };
+    upload_limits_api_v1_documents_limits_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadLimitsOut"];
+                };
+            };
+        };
+    };
     get_document_api_v1_documents__document_id__get: {
         parameters: {
             query?: never;
@@ -697,6 +935,136 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DocumentDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_document_api_v1_documents__document_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_document_api_v1_documents__document_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_chunk_api_v1_documents__document_id__chunks__chunk_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                document_id: string;
+                chunk_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChunkOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_document_api_v1_documents__document_id__download_get: {
+        parameters: {
+            query?: {
+                /** @description Version number; default latest */
+                version?: number | null;
+            };
+            header?: never;
+            path: {
+                document_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
                 };
             };
             /** @description Validation Error */
